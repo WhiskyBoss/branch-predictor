@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分支預測實驗室 Branch Predictor Lab</title>
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--ink:#e8edf7;--mut:#9fb0c9;--acc:#ffb454;--ok:#3ddc84;--bad:#ff6b6b;--line:#2c3a55}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header,main,footer{max-width:1080px;margin:auto;padding:16px}
+h1{font-size:1.6rem;margin:.2em 0}.sub{color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+label{display:block;font-size:.9rem;color:var(--mut);margin:8px 0 4px}
+select,input,textarea,button{font:inherit;border-radius:9px;border:1px solid var(--line);background:#101827;color:var(--ink);padding:9px 11px;width:100%}
+textarea{min-height:74px;font-family:ui-monospace,monospace}
+button{background:var(--acc);color:#1a1200;font-weight:700;border:0;cursor:pointer;width:auto;padding:10px 18px}
+button.ghost{background:#26334d;color:var(--ink)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.row>*{flex:1 1 150px}.row>.btn{flex:0 0 auto}
+table{width:100%;border-collapse:collapse;font-size:.92rem}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
+.bar{height:12px;background:#26334d;border-radius:6px;overflow:hidden;min-width:90px}.bar i{display:block;height:100%;background:var(--ok)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:6px}
+.cell{border:1px solid var(--line);border-radius:8px;padding:6px 2px;text-align:center;font-family:ui-monospace,monospace;font-size:.82rem}
+.cell small{display:block;color:var(--mut);font-size:.68rem}
+.c0{background:#5a1f24}.c1{background:#6b3a1f}.c2{background:#274d2c}.c3{background:#14532d}
+.trace{font-family:ui-monospace,monospace;word-break:break-all;font-size:.85rem;color:var(--mut);max-height:120px;overflow:auto}
+.big{font-size:1.5rem;font-weight:800;color:var(--acc)}
+.ok{color:var(--ok)}.bad{color:var(--bad)}footer{color:var(--mut);font-size:.85rem}
+@media(max-width:640px){th:nth-child(5),td:nth-child(5){display:none}}
+</style>
+</head>
+<body>
+<header>
+<h1>🔮 分支預測實驗室</h1>
+<p class="sub">同一條分支軌跡（branch trace），讓六種真實實作的預測器同場較量：Always-Taken、1-bit、2-bit 飽和計數器、Two-Level Adaptive、Gshare、Perceptron。看誰猜得準、誰被別名（aliasing）與相關性打敗。</p>
+</header>
+<main>
+<section class="card">
+<h2>1️⃣ 分支軌跡來源</h2>
+<div class="row">
+<div><label for="preset">預設模式</label><select id="preset">
+<option value="loop">迴圈 Loop（9 次 Taken、1 次 Not Taken 重複）</option>
+<option value="alternating">交替 Alternating（T,N,T,N…）</option>
+<option value="correlated">相關分支 Correlated（B2 跟隨 B1）</option>
+<option value="random">隨機（70% Taken 偏置，4 個分支）</option>
+<option value="nested">巢狀迴圈 Nested Loops（內層×外層）</option>
+<option value="custom">自訂序列（下方編輯器）</option>
+</select></div>
+<div><label for="length">軌跡長度：<span id="lenVal">200</span></label><input id="length" type="range" min="20" max="2000" step="20" value="200"></div>
+<div><label for="penalty">誤預測罰則（cycles）</label><input id="penalty" type="number" min="1" max="50" value="15"></div>
+<div><label for="seed">隨機種子</label><input id="seed" type="number" value="42"></div>
+</div>
+<label for="custom">自訂序列：T = Taken、N = Not Taken；可寫 B1:T B2:N 指定分支（空白或逗號分隔）</label>
+<textarea id="custom">B1:T B1:T B1:N B2:T B2:T B2:N B1:T B1:T B1:N B2:T B2:T B2:N</textarea>
+<div class="row" style="margin-top:12px">
+<div class="btn"><button id="runBtn">▶ 全部預測器比較</button></div>
+<div><label for="detailSel">檢視預測器內部狀態</label><select id="detailSel"></select></div>
+</div>
+<p class="trace" id="traceView"></p>
+</section>
+
+<section class="card">
+<h2>2️⃣ 比較結果（同一條軌跡）</h2>
+<div style="overflow-x:auto"><table id="resultTable">
+<thead><tr><th>預測器</th><th>正確率</th><th></th><th>誤預測</th><th>正確 / 總數</th><th>罰則 cycles</th></tr></thead>
+<tbody id="resultBody"></tbody></table></div>
+<p id="verdict"></p>
+</section>
+
+<section class="card">
+<h2>3️⃣ 預測器內部狀態</h2>
+<p class="sub" id="stateDesc"></p>
+<div class="grid" id="stateGrid"></div>
+<h3>逐步重播（所選預測器）</h3>
+<div class="row">
+<div class="btn"><button class="ghost" id="stepBtn">⏭ 單步</button></div>
+<div class="btn"><button class="ghost" id="stepReset">↺ 重置重播</button></div>
+<div><span class="big" id="stepInfo">尚未開始</span></div>
+</div>
+<p class="trace" id="stepLog"></p>
+</section>
+
+<section class="card">
+<h2>📚 原理速覽</h2>
+<ul>
+<li><b>1-bit</b>：記住上一次結果。迴圈出口與再進入各錯一次；交替模式全錯。</li>
+<li><b>2-bit 飽和計數器</b>：強/弱 Taken、弱/強 Not Taken 四態，需連錯兩次才翻向，迴圈只錯出口一次。</li>
+<li><b>Two-Level Adaptive（local history）</b>：每個分支自己的歷史暫存器索引 Pattern History Table，學得會週期性模式。</li>
+<li><b>Gshare</b>：全域歷史暫存器（GHR）與 PC 做 XOR 索引 PHT，能利用「別的分支剛發生什麼」的相關性。</li>
+<li><b>Perceptron</b>：權重向量與歷史位元做內積，輸出正負決定預測；訓練時依誤差調整權重（Jiménez &amp; Lin, 2001 的簡化版）。</li>
+</ul>
+<p class="sub">簡化說明：分支以 PC 索引固定大小表格（會發生別名碰撞，如真實硬體）；不模擬 BTB、return stack、間接分支目標預測與取指頻寬；罰則 cycles 為固定值估算。</p>
+</section>
+</main>
+<footer>免責聲明：本頁為教育用途的模擬器，預測器為教科書級簡化實作（表格大小、歷史長度、perceptron 訓練門檻皆可調概念的固定值），結果不代表任何真實處理器的效能。所有運算皆在本機瀏覽器執行。</footer>
+
+<script>
+"use strict";
+/* ---------- deterministic PRNG ---------- */
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+const PC={B1:0x1000,B2:0x1010,B3:0x1020,B4:0x1030,B5:0x1040,B6:0x1050,B7:0x1060,B8:0x1070};
+function item(name,taken){return{branch:name,pc:PC[name]||(0x1000+parseInt(name.slice(1)||"1",10)*16),taken:!!taken};}
+
+/* ---------- trace generators ---------- */
+function generateTrace(name,length,seed){
+  length=Math.max(1,length|0||200);seed=(seed==null?42:seed)|0;
+  const out=[];const rnd=mulberry32(seed);
+  if(name==="loop"){for(let i=0;i<length;i++)out.push(item("B1",i%10!==9));}
+  else if(name==="alternating"){for(let i=0;i<length;i++)out.push(item("B1",i%2===0));}
+  else if(name==="correlated"){
+    // B1 follows T,T,N cycle; B2 copies B1's most recent outcome -> correlation gshare can exploit
+    let last=true;
+    for(let i=0;out.length<length;i++){
+      last=(i%3!==2);out.push(item("B1",last));
+      if(out.length<length)out.push(item("B2",last));
+    }
+  }
+  else if(name==="random"){
+    const names=["B1","B2","B3","B4"];
+    for(let i=0;i<length;i++)out.push(item(names[Math.floor(rnd()*4)],rnd()<0.7));
+  }
+  else if(name==="nested"){
+    // inner loop 4 iterations (3T,1N), outer loop 5 iterations (4T,1N)
+    while(out.length<length){
+      for(let o=0;o<5&&out.length<length;o++){
+        for(let inn=0;inn<4&&out.length<length;inn++)out.push(item("B1",inn<3));
+        if(out.length<length)out.push(item("B2",o<4));
+      }
+    }
+  }
+  else throw new Error("unknown preset: "+name);
+  return out.slice(0,length);
+}
+function parseCustom(text){
+  const out=[];const toks=String(text||"").split(/[\s,;]+/).filter(Boolean);
+  for(const tok of toks){
+    let m=tok.match(/^(?:(B\d+)\s*[:=])?([TtNn10])$/);
+    if(m){out.push(item((m[1]||"B1").toUpperCase(),/[Tt1]/.test(m[2])));continue;}
+    // compact run like TTNTN (single branch)
+    if(/^[TtNn]+$/.test(tok)){for(const ch of tok)out.push(item("B1",/[Tt]/.test(ch)));continue;}
+    throw new Error("無法解析 token: "+tok);
+  }
+  if(!out.length)throw new Error("自訂序列是空的");
+  return out;
+}
+
+/* ---------- predictors (real implementations) ---------- */
+function sat2(c,taken){return taken?Math.min(3,c+1):Math.max(0,c-1);}
+const PREDICTORS={
+ alwaysTaken:{label:"Always-Taken",desc:"永遠預測 Taken。沒有狀態，迴圈主導的程式意外地不差。",
+  create(){return{predict(){return true;},update(){},snapshot(){return{kind:"none",cells:[]};}};}},
+ oneBit:{label:"1-bit",desc:"16 格表，每格記上一次結果（1=Taken）。索引 = (PC>>4) & 15。",
+  create(){const t=new Array(16).fill(1);const idx=pc=>(pc>>4)&15;
+   return{predict(pc){return t[idx(pc)]===1;},update(pc,taken){t[idx(pc)]=taken?1:0;},
+    snapshot(){return{kind:"bits",cells:t.map((v,i)=>({label:"["+i+"]",value:v}))};}};}},
+ twoBit:{label:"2-bit 飽和計數器",desc:"16 格 2-bit 計數器（0=強N…3=強T，≥2 預測 Taken），初始弱 Taken(2)。",
+  create(){const t=new Array(16).fill(2);const idx=pc=>(pc>>4)&15;
+   return{predict(pc){return t[idx(pc)]>=2;},update(pc,taken){t[idx(pc)]=sat2(t[idx(pc)],taken);},
+    snapshot(){return{kind:"counters",cells:t.map((v,i)=>({label:"["+i+"]",value:v}))};}};}},
+ twoLevel:{label:"Two-Level Adaptive（local）",desc:"每分支 4-bit local history 索引 16 格 PHT（2-bit 計數器）。歷史移入最新結果。",
+  create(){const hist={};const pht=new Array(16).fill(2);
+   const h=pc=>hist[pc]||0;
+   return{predict(pc){return pht[h(pc)]>=2;},
+    update(pc,taken){pht[h(pc)]=sat2(pht[h(pc)],taken);hist[pc]=((h(pc)<<1)|(taken?1:0))&15;},
+    snapshot(){return{kind:"counters",cells:pht.map((v,i)=>({label:"PHT["+i.toString(2).padStart(4,"0")+"]",value:v})),
+      extra:Object.keys(hist).map(pc=>"PC 0x"+(+pc).toString(16)+" history="+hist[pc].toString(2).padStart(4,"0")).join("；")};}};}},
+ gshare:{label:"Gshare",desc:"8-bit 全域歷史 GHR 與 PC 索引 XOR → 256 格 PHT（2-bit 計數器）。能學跨分支相關性。",
+  create(){const pht=new Array(256).fill(2);let ghr=0;const idx=pc=>(((pc>>4)&0xff)^ghr)&0xff;
+   return{predict(pc){return pht[idx(pc)]>=2;},
+    update(pc,taken){const i=idx(pc);pht[i]=sat2(pht[i],taken);ghr=((ghr<<1)|(taken?1:0))&0xff;},
+    snapshot(){return{kind:"counters",cells:pht.map((v,i)=>({label:"["+i+"]",value:v})),
+      extra:"GHR="+ghr.toString(2).padStart(8,"0")};},
+    get ghr(){return ghr;}};}},
+ perceptron:{label:"Perceptron",desc:"16 個 perceptron × (8 個歷史權重 + bias)。內積 ≥0 預測 Taken；預測錯或 |輸出|≤θ 時訓練。θ=floor(1.93×8+14)=29（簡化）。",
+  create(){const H=8,THETA=29;const W=Array.from({length:16},()=>new Array(H+1).fill(0));
+   let ghr=0;const idx=pc=>(pc>>4)&15;let lastOut=0,lastIdx=0;
+   function output(pc){const w=W[idx(pc)];let y=w[0];for(let i=0;i<H;i++)y+=(((ghr>>i)&1)?1:-1)*w[i+1];return y;}
+   return{predict(pc){lastIdx=idx(pc);lastOut=output(pc);return lastOut>=0;},
+    update(pc,taken){const w=W[idx(pc)];const y=output(pc);const pred=y>=0;
+      if(pred!==taken||Math.abs(y)<=THETA){const t=taken?1:-1;
+        w[0]+=t;for(let i=0;i<H;i++)w[i+1]+=(((ghr>>i)&1)?1:-1)*t;
+        for(let i=0;i<=H;i++)w[i]=Math.max(-128,Math.min(127,w[i]));}
+      ghr=((ghr<<1)|(taken?1:0))&0xff;},
+    snapshot(){return{kind:"weights",cells:W[lastIdx].map((v,i)=>({label:i===0?"bias":"w"+i,value:v})),
+      extra:"目前分支 perceptron #"+lastIdx+"，GHR="+ghr.toString(2).padStart(8,"0")+"，θ="+THETA,
+      weights:W.map(r=>r.slice())};}};}}
+};
+const ORDER=["alwaysTaken","oneBit","twoBit","twoLevel","gshare","perceptron"];
+
+function runPredictor(name,trace,penalty){
+  if(!PREDICTORS[name])throw new Error("unknown predictor: "+name);
+  penalty=penalty==null?15:penalty;
+  const p=PREDICTORS[name].create();let correct=0;const history=[];
+  trace.forEach((it,i)=>{const pred=p.predict(it.pc);const ok=pred===it.taken;if(ok)correct++;
+    history.push({i,branch:it.branch,pc:it.pc,taken:it.taken,pred,correct:ok});
+    p.update(it.pc,it.taken);});
+  const total=trace.length,mis=total-correct;
+  return{name,label:PREDICTORS[name].label,total,correct,mispredicts:mis,
+    accuracy:total?correct/total:0,penaltyCycles:mis*penalty,history,snapshot:p.snapshot()};
+}
+function runAll(trace,penalty){return ORDER.map(n=>runPredictor(n,trace,penalty));}
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+let currentTrace=[],currentResults=[];
+const detailSel=$("detailSel");
+ORDER.forEach(n=>{const o=document.createElement("option");o.value=n;o.textContent=PREDICTORS[n].label;detailSel.appendChild(o);});
+detailSel.value="gshare";
+
+function getTrace(){
+  const preset=$("preset").value;
+  if(preset==="custom")return parseCustom($("custom").value);
+  return generateTrace(preset,+$("length").value,+$("seed").value);
+}
+function renderState(){
+  const name=detailSel.value;const r=currentResults.find(x=>x.name===name);
+  $("stateDesc").textContent=PREDICTORS[name].label+" — "+PREDICTORS[name].desc+(r&&r.snapshot.extra?"　"+r.snapshot.extra:"");
+  const grid=$("stateGrid");grid.innerHTML="";
+  if(!r||!r.snapshot.cells.length){grid.innerHTML="<p class='sub'>（無內部狀態）</p>";return;}
+  // gshare 256 cells: show all, they are small
+  r.snapshot.cells.forEach(c=>{
+    const d=document.createElement("div");d.className="cell"+(r.snapshot.kind==="counters"?" c"+c.value:"");
+    d.innerHTML="<small>"+c.label+"</small>"+c.value;grid.appendChild(d);});
+}
+function run(){
+  try{currentTrace=getTrace();}catch(e){$("verdict").innerHTML="<span class='bad'>"+e.message+"</span>";return;}
+  currentResults=runAll(currentTrace,+$("penalty").value||15);
+  $("traceView").textContent="軌跡（"+currentTrace.length+" 個分支）：" +
+    currentTrace.slice(0,120).map(t=>t.branch+":"+(t.taken?"T":"N")).join(" ")+(currentTrace.length>120?" …":"");
+  const body=$("resultBody");body.innerHTML="";
+  const best=Math.max(...currentResults.map(r=>r.accuracy));
+  currentResults.forEach(r=>{
+    const tr=document.createElement("tr");
+    tr.innerHTML="<td>"+(r.accuracy===best?"🏆 ":"")+r.label+"</td><td><b>"+(r.accuracy*100).toFixed(1)+"%</b></td>"+
+      "<td><div class='bar'><i style='width:"+(r.accuracy*100).toFixed(1)+"%'></i></div></td>"+
+      "<td>"+r.mispredicts+"</td><td>"+r.correct+" / "+r.total+"</td><td>"+r.penaltyCycles+"</td>";
+    body.appendChild(tr);});
+  const sorted=[...currentResults].sort((a,b)=>b.accuracy-a.accuracy);
+  $("verdict").textContent="最佳："+sorted[0].label+"（"+(sorted[0].accuracy*100).toFixed(1)+"%）；最差："+
+    sorted[sorted.length-1].label+"（"+(sorted[sorted.length-1].accuracy*100).toFixed(1)+"%）。罰則差 = "+
+    (sorted[sorted.length-1].penaltyCycles-sorted[0].penaltyCycles)+" cycles。";
+  resetStepper();renderState();
+}
+/* stepper */
+let stepState=null;
+function resetStepper(){stepState={p:PREDICTORS[detailSel.value].create(),i:0,correct:0};
+  $("stepInfo").textContent="尚未開始";$("stepLog").textContent="";}
+function doStep(){
+  if(!currentTrace.length)run();
+  if(stepState.i>=currentTrace.length){$("stepInfo").textContent="重播結束";return;}
+  const it=currentTrace[stepState.i];const pred=stepState.p.predict(it.pc);
+  const ok=pred===it.taken;if(ok)stepState.correct++;
+  stepState.p.update(it.pc,it.taken);stepState.i++;
+  $("stepInfo").innerHTML="#"+stepState.i+" "+it.branch+" 預測 "+(pred?"T":"N")+" / 實際 "+(it.taken?"T":"N")+
+    " <span class='"+(ok?"ok":"bad")+"'>"+(ok?"✓":"✗ 誤預測")+"</span>　累計正確率 "+
+    (100*stepState.correct/stepState.i).toFixed(1)+"%";
+  $("stepLog").textContent+=it.branch+":"+(ok?"✓":"✗")+" ";
+}
+$("runBtn").addEventListener("click",run);
+$("stepBtn").addEventListener("click",doStep);
+$("stepReset").addEventListener("click",resetStepper);
+detailSel.addEventListener("change",()=>{resetStepper();renderState();});
+$("preset").addEventListener("change",run);
+$("length").addEventListener("input",()=>{$("lenVal").textContent=$("length").value;});
+$("length").addEventListener("change",run);
+run();
+
+window.__app={generateTrace,parseCustom,runPredictor,runAll,PREDICTORS,ORDER,
+  getState:()=>({trace:currentTrace,results:currentResults.map(r=>({name:r.name,accuracy:r.accuracy,mispredicts:r.mispredicts}))})};
+</script>
+</body>
+</html>
